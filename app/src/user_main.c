@@ -12,6 +12,8 @@
 #include "liot_log.h"
 #include "liot_os.h"
 
+#include "oled.h"
+
 #ifndef APP_VERSION
 #define APP_VERSION "appV01"
 #endif
@@ -43,21 +45,68 @@ static void print_device_info(void)
                liot_xPortGetTotalHeapSize(), liot_xPortGetFreeHeapSize());
 }
 
+/* 三栏主界面：顶部标题栏 / 等级·联网·消息三栏 / 底部信息栏 */
+static void draw_ui_idle(void)
+{
+    char tail[24] = {0};
+
+    if (!oled_is_ready()) {
+        return;
+    }
+
+    oled_clear();
+
+    oled_rect(0, 0, OLED_WIDTH - 1, 13);
+    oled_text_center(3, "CLOUD SCREEN", 1);
+
+    oled_vline(42, 15, 49);
+    oled_vline(85, 15, 49);
+
+    oled_text(6, 17, "LEVEL", 1);
+    oled_text(52, 17, "LINK", 1);
+    oled_text(98, 17, "MSG", 1);
+
+    oled_text(15, 32, "L1", 1);
+    oled_text(58, 32, "NA", 1);
+    oled_text(104, 32, "0", 1);
+
+    oled_hline(0, OLED_WIDTH - 1, 50);
+
+    if (strlen(g_imei) >= 6) {
+        snprintf(tail, sizeof(tail), "IMEI %s", g_imei + strlen(g_imei) - 6);
+        oled_text_center(54, tail, 1);
+    }
+
+    oled_flush();
+}
+
 void user_main(void)
 {
     unsigned int tick = 0;
+    int oled_ret;
 
     liot_trace("\r\n========================================\r\n");
-    liot_trace(" Cloud_Broadcast_Screen M0 bring-up\r\n");
+    liot_trace(" Cloud_Broadcast_Screen M1 display\r\n");
     liot_trace("========================================\r\n");
 
     print_device_info();
 
+    oled_ret = oled_init();
+    if (oled_ret == 0) {
+        liot_trace("[M1] oled ready\r\n");
+        draw_ui_idle();
+        liot_trace("[M1] ui drawn\r\n");
+    } else {
+        liot_trace("[M1] oled init failed, ret=%d\r\n", oled_ret);
+    }
+
     /* 启动横幅可能早于日志通道建立而丢失，因此把版本号放进每条周期日志 */
     while (1) {
         tick++;
-        liot_trace("[M0] alive #%u ver=%s imei=%s free heap=%d\r\n",
-                   tick, APP_VERSION, g_imei, liot_xPortGetFreeHeapSize());
+        liot_trace("[M1] alive #%u ver=%s imei=%s oled=%s free heap=%d\r\n",
+                   tick, APP_VERSION, g_imei,
+                   oled_is_ready() ? "ok" : "fail",
+                   liot_xPortGetFreeHeapSize());
         liot_rtos_task_sleep_s(5);
     }
 }
