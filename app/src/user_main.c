@@ -12,6 +12,7 @@
 #include "liot_log.h"
 #include "liot_os.h"
 
+#include "led.h"
 #include "oled.h"
 
 #ifndef APP_VERSION
@@ -84,9 +85,10 @@ void user_main(void)
 {
     unsigned int tick = 0;
     int oled_ret;
+    int led_ret;
 
     liot_trace("\r\n========================================\r\n");
-    liot_trace(" Cloud_Broadcast_Screen M1 display\r\n");
+    liot_trace(" Cloud_Broadcast_Screen M2 led\r\n");
     liot_trace("========================================\r\n");
 
     print_device_info();
@@ -100,12 +102,29 @@ void user_main(void)
         liot_trace("[M1] oled init failed, ret=%d\r\n", oled_ret);
     }
 
+    led_ret = led_init();
+    if (led_ret == 0) {
+        /* 自检：红 -> 绿 -> 蓝，确认三个通道都能亮，最后停在等级 1 的红色 */
+        liot_trace("[M2] led ready, self-test R/G/B\r\n");
+        led_set_rgb(255, 0, 0);
+        liot_rtos_task_sleep_ms(700);
+        led_set_rgb(0, 255, 0);
+        liot_rtos_task_sleep_ms(700);
+        led_set_rgb(0, 0, 255);
+        liot_rtos_task_sleep_ms(700);
+        led_set_level(1);
+        liot_trace("[M2] led level=1 (red)\r\n");
+    } else {
+        liot_trace("[M2] led init failed\r\n");
+    }
+
     /* 启动横幅可能早于日志通道建立而丢失，因此把版本号放进每条周期日志 */
     while (1) {
         tick++;
-        liot_trace("[M1] alive #%u ver=%s imei=%s oled=%s free heap=%d\r\n",
+        liot_trace("[M2] alive #%u ver=%s imei=%s oled=%s led=%s free heap=%d\r\n",
                    tick, APP_VERSION, g_imei,
                    oled_is_ready() ? "ok" : "fail",
+                   (led_ret == 0) ? "ok" : "fail",
                    liot_xPortGetFreeHeapSize());
         liot_rtos_task_sleep_s(5);
     }
