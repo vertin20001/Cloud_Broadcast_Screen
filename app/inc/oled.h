@@ -25,6 +25,11 @@ void oled_flush(void);
 void oled_text(uint32_t x, uint32_t y, const char *text, uint8_t scale);
 void oled_text_center(uint32_t y, const char *text, uint8_t scale);
 
+/* 中文（UTF-8）绘制：汉字 16x16，行内 ASCII 自动放大一倍 */
+void oled_text_cn(uint32_t x, uint32_t y, const char *text, uint8_t scale);
+void oled_text_cn_center(uint32_t y, const char *text, uint8_t scale);
+int  oled_cn_width(const char *text);
+
 void oled_hline(uint32_t x0, uint32_t x1, uint32_t y);
 void oled_vline(uint32_t x, uint32_t y0, uint32_t y1);
 void oled_rect(uint32_t x0, uint32_t y0, uint32_t x1, uint32_t y1);

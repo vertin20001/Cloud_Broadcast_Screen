@@ -19,6 +19,7 @@
 #include "liot_sleep.h"
 
 #include "oled.h"
+#include "cnfont.h"
 
 LIOT_ADD_DISPLAY(liot_ssd1306_12864_dev);
 
@@ -134,6 +135,63 @@ static void oled_draw_char(uint32_t x, uint32_t y, char ch, uint8_t scale)
             }
         }
     }
+}
+
+static const cn_glyph_t *oled_cn_lookup(const char *utf8)
+{
+    int i;
+
+    for (i = 0; i < CN_FONT_COUNT; i++) {
+        const char *g = s_cn_font[i].utf8;
+        if (utf8[0] == g[0] && utf8[1] == g[1] && utf8[2] == g[2]) {
+            return &s_cn_font[i];
+        }
+    }
+
+    return NULL;
+}
+
+static void oled_draw_cn_glyph(uint32_t x, uint32_t y,
+                               const uint8_t *data, uint8_t scale)
+{
+    uint32_t row;
+    uint32_t col;
+    uint32_t dx;
+    uint32_t dy;
+
+    for (row = 0; row < CN_FONT_HEIGHT; row++) {
+        for (col = 0; col < CN_FONT_WIDTH; col++) {
+            if ((data[row * 2 + col / 8] & (1U << (7 - col % 8))) == 0U) {
+                continue;
+            }
+            for (dx = 0; dx < scale; dx++) {
+                for (dy = 0; dy < scale; dy++) {
+                    liot_lcd_draw_point(s_lcd,
+                                        x + col * scale + dx,
+                                        y + row * scale + dy,
+                                        WHITE);
+                }
+            }
+        }
+    }
+}
+
+int oled_cn_width(const char *text)
+{
+    const unsigned char *p = (const unsigned char *)text;
+    int width = 0;
+
+    while (p != NULL && *p != '\0') {
+        if (*p < 0x80) {
+            width += 12;    /* ASCII 在中文文本里放大一倍，高度接近汉字 */
+            p++;
+        } else {
+            width += CN_FONT_WIDTH;
+            p += 3;
+        }
+    }
+
+    return width;
 }
 
 int oled_init(void)
@@ -271,6 +329,44 @@ void oled_text_center(uint32_t y, const char *text, uint8_t scale)
     width = (uint32_t)strlen(text) * 6U * scale;
     x = (width < OLED_WIDTH) ? (OLED_WIDTH - width) / 2U : 0U;
     oled_text(x, y, text, scale);
+}
+
+void oled_text_cn(uint32_t x, uint32_t y, const char *text, uint8_t scale)
+{
+    const unsigned char *p = (const unsigned char *)text;
+
+    if (!s_ready || text == NULL || scale == 0U) {
+        return;
+    }
+
+    while (*p != '\0') {
+        if (*p < 0x80) {
+            oled_draw_char(x, y, (char)(*p), 2);
+            x += 12U * scale;
+            p++;
+        } else {
+            const cn_glyph_t *glyph = oled_cn_lookup((const char *)p);
+            if (glyph != NULL) {
+                oled_draw_cn_glyph(x, y, glyph->data, scale);
+            }
+            x += CN_FONT_WIDTH * scale;
+            p += 3;     /* 本项目字库只覆盖常用汉字，UTF-8 均为 3 字节 */
+        }
+    }
+}
+
+void oled_text_cn_center(uint32_t y, const char *text, uint8_t scale)
+{
+    int width;
+    uint32_t x;
+
+    if (!s_ready || text == NULL || scale == 0U) {
+        return;
+    }
+
+    width = oled_cn_width(text) * scale;
+    x = (width < OLED_WIDTH) ? (uint32_t)(OLED_WIDTH - width) / 2U : 0U;
+    oled_text_cn(x, y, text, scale);
 }
 
 void oled_hline(uint32_t x0, uint32_t x1, uint32_t y)

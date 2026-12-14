@@ -56,25 +56,25 @@ static void draw_ui_idle(void)
 
     oled_clear();
 
-    oled_rect(0, 0, OLED_WIDTH - 1, 13);
-    oled_text_center(3, "CLOUD SCREEN", 1);
+    oled_rect(0, 0, OLED_WIDTH - 1, 19);
+    oled_text_cn_center(2, "云播报屏", 1);
 
-    oled_vline(42, 15, 49);
-    oled_vline(85, 15, 49);
+    oled_vline(42, 21, 49);
+    oled_vline(85, 21, 49);
 
-    oled_text(6, 17, "LEVEL", 1);
-    oled_text(52, 17, "LINK", 1);
-    oled_text(98, 17, "MSG", 1);
+    oled_text_cn(5, 22, "等级", 1);
+    oled_text_cn(48, 22, "联网", 1);
+    oled_text_cn(91, 22, "消息", 1);
 
-    oled_text(15, 32, "L1", 1);
-    oled_text(58, 32, "NA", 1);
-    oled_text(104, 32, "0", 1);
+    oled_text(15, 39, "L1", 1);
+    oled_text(58, 39, "NA", 1);
+    oled_text(104, 39, "0", 1);
 
     oled_hline(0, OLED_WIDTH - 1, 50);
 
     if (strlen(g_imei) >= 6) {
         snprintf(tail, sizeof(tail), "IMEI %s", g_imei + strlen(g_imei) - 6);
-        oled_text_center(54, tail, 1);
+        oled_text_center(53, tail, 1);
     }
 
     oled_flush();
