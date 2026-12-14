@@ -1,0 +1,21 @@
+# Build outputs
+build/
+out/
+*.o
+*.a
+*.bin
+*.elf
+*.map
+*.pp
+
+# Local secrets (student id etc.)
+app/src/app_secrets.h
+
+# Editor / OS
+.vscode/
+.idea/
+Thumbs.db
+desktop.ini
+
+# Logs
+*.log
