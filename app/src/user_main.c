@@ -1,8 +1,8 @@
 /*
- * Cloud_Broadcast_Screen - M0 bring-up
+ * Cloud_Broadcast_Screen - 云播报屏
  *
- * 目标：验证 SDK、工程、编译和串口日志链路可用。
- * 本阶段不初始化 OLED、WS2812B、TTS 和网络。
+ * 已完成：串口日志、OLED 三栏界面、三色灯等级、TTS 语音播报。
+ * 未接入：4G 联网、MQTT 消息。
  */
 
 #include <stdio.h>
@@ -14,6 +14,7 @@
 
 #include "led.h"
 #include "oled.h"
+#include "voice.h"
 
 #ifndef APP_VERSION
 #define APP_VERSION "appV01"
@@ -86,9 +87,10 @@ void user_main(void)
     unsigned int tick = 0;
     int oled_ret;
     int led_ret;
+    int voice_ret;
 
     liot_trace("\r\n========================================\r\n");
-    liot_trace(" Cloud_Broadcast_Screen M2 led\r\n");
+    liot_trace(" Cloud_Broadcast_Screen M3 voice\r\n");
     liot_trace("========================================\r\n");
 
     print_device_info();
@@ -118,13 +120,23 @@ void user_main(void)
         liot_trace("[M2] led init failed\r\n");
     }
 
+    voice_ret = voice_init();
+    if (voice_ret == 0) {
+        /* 初始化在 voice 任务里做，这里先把开机播报排进队列 */
+        liot_trace("[M3] voice task started, queue hello\r\n");
+        voice_speak("云播报屏启动成功");
+    } else {
+        liot_trace("[M3] voice task create failed, ret=%d\r\n", voice_ret);
+    }
+
     /* 启动横幅可能早于日志通道建立而丢失，因此把版本号放进每条周期日志 */
     while (1) {
         tick++;
-        liot_trace("[M2] alive #%u ver=%s imei=%s oled=%s led=%s free heap=%d\r\n",
+        liot_trace("[M3] alive #%u ver=%s imei=%s oled=%s led=%s voice=%s free heap=%d\r\n",
                    tick, APP_VERSION, g_imei,
                    oled_is_ready() ? "ok" : "fail",
                    (led_ret == 0) ? "ok" : "fail",
+                   voice_status_str(),
                    liot_xPortGetFreeHeapSize());
         liot_rtos_task_sleep_s(5);
     }

@@ -3,7 +3,7 @@
 # 说明：这里只覆盖本项目需要的默认开关，其余保持 SDK 默认值。
 ######################################################################################################################
 # 与 git 标签对应：v0.1.0-bringup=01, v0.2.0-display=02, v0.3.0-cnfont=03 ...
-APP_VERSION = 04
+APP_VERSION = 05
 
 BUILD_COMP_THIRDPART_EN = y
 BUILD_THPART_LIB1_ENABLE = n
@@ -12,3 +12,8 @@ BUILD_THPART_LIB1_ENABLE = n
 BUILD_DRIVER_LCD_EN = y
 # 板载 WS2812B 三色灯（SPI0 模拟单总线）
 BUILD_DRIVER_WS2812B_EN = y
+
+# TTS 语音播报：ES8311 + SPK 喇叭
+# 资源选 8k_zh（约 540KB）：16k_zh 要 617KB，会把代码区挤到放不下
+BUILD_COMP_TTS_EN = y
+TTS_RESOURCE_TYPE = 8k_zh
