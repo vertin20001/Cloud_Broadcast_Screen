@@ -8,8 +8,8 @@ out/
 *.map
 *.pp
 
-# Local secrets (student id etc.)
-app/src/app_secrets.h
+# Local secrets (broker 账号密码、学号等)
+app/inc/app_secrets.h
 
 # Editor / OS
 .vscode/

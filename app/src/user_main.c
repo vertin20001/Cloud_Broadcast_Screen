@@ -1,8 +1,7 @@
 /*
  * Cloud_Broadcast_Screen - 云播报屏
  *
- * 已完成：串口日志、OLED 三栏界面、三色灯等级、TTS 语音播报、4G 拨号联网。
- * 未接入：MQTT 消息。
+ * 已完成：串口日志、OLED 三栏界面、三色灯等级、TTS 语音播报、4G 拨号联网、MQTT 接入。
  */
 
 #include <stdio.h>
@@ -13,6 +12,7 @@
 #include "liot_os.h"
 
 #include "led.h"
+#include "mq.h"
 #include "net.h"
 #include "oled.h"
 #include "voice.h"
@@ -140,16 +140,25 @@ void user_main(void)
 
     net_drawn = net_is_ready();
 
+    /* MQTT 任务自己等联网成功，不阻塞这里 */
+    if (mq_init(g_imei) == 0) {
+        liot_trace("[M5] mqtt task started\r\n");
+    } else {
+        liot_trace("[M5] mqtt task create failed\r\n");
+    }
+
     /* 启动横幅可能早于日志通道建立而丢失，因此把版本号放进每条周期日志 */
     while (1) {
         tick++;
-        liot_trace("[M4] alive #%u ver=%s imei=%s oled=%s led=%s voice=%s net=%s ip=%s heap=%d\r\n",
+        liot_trace("[M5] alive #%u ver=%s imei=%s oled=%s led=%s voice=%s net=%s ip=%s mqtt=%s rx=%u heap=%d\r\n",
                    tick, APP_VERSION, g_imei,
                    oled_is_ready() ? "ok" : "fail",
                    (led_ret == 0) ? "ok" : "fail",
                    voice_status_str(),
                    net_status_str(),
                    net_ip_str(),
+                   mq_status_str(),
+                   mq_rx_count(),
                    liot_xPortGetFreeHeapSize());
 
         /* 联网状态变化时刷新三栏界面 */
