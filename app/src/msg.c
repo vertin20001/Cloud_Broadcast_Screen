@@ -7,10 +7,12 @@
  */
 
 #include <stdio.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include "liot_log.h"
+#include "liot_nw.h"
 #include "liot_os.h"
 #include "liot_rtc.h"
 
@@ -36,6 +38,7 @@
 #define MSG_PAGE_CHARS      (MSG_LINE_CHARS * MSG_LINES)
 #define MSG_PAGE_MS         3000
 #define MSG_RAW_MAX         420         /* 下行 JSON 原文缓冲 */
+#define MSG_HB_MS           30000       /* 心跳间隔，协议要求 30 秒一帧 */
 
 extern void ui_draw_idle(void);
 
@@ -46,6 +49,13 @@ static unsigned int s_count;            /* 已显示条数 */
 
 static char s_ids[MSG_DEDUP_MAX][24];
 static int  s_id_pos;
+
+/* 心跳：IMEI 末两位数字单独占 1 字节（协议 B.1 字节2/字节3） */
+static unsigned char s_imei_d2;
+static unsigned char s_imei_d3;
+static unsigned char s_hb_seq;
+static int             s_hb_started;
+static unsigned long   s_hb_last;
 
 static char s_last_id[24];              /* 最近一次真正显示的消息，用于重复回执判定 */
 static int  s_last_tts;
@@ -191,6 +201,78 @@ static void msg_send_ack(const char *msg_id, int spoken)
     } else {
         liot_trace("[M6] ack queue failed\r\n");
     }
+}
+
+/* ------------------------------------------------------------------ */
+/* 心跳（协议 B.1，19 字节 0xAA 帧）                                   */
+/* ------------------------------------------------------------------ */
+
+static void msg_hb_send(void)
+{
+    uint8_t  f[19];
+    unsigned char csq = 99;
+    unsigned int  sec = (unsigned int)(liot_rtos_get_running_time() / 1000);
+    unsigned int  total = mq_up_total();
+    unsigned int  ok = mq_up_ok();
+    int rssi = -113;                    /* 查不到信号时按最差值上报 */
+    uint8_t x = 0;
+    int i;
+
+    if (liot_nw_get_csq(0, &csq) == LIOT_NW_SUCCESS && csq <= 31) {
+        rssi = 2 * (int)csq - 113;      /* 协议：rssi_dBm = 2 * csq - 113 */
+    }
+
+    f[0]  = 0xAA;                       /* 帧头 */
+    f[1]  = s_imei_d2;                  /* IMEI 倒数第 2 位数字 */
+    f[2]  = s_imei_d3;                  /* IMEI 最后 1 位数字 */
+    f[3]  = 0x01;                       /* 消息类型：dev.hb */
+    f[4]  = s_hb_seq;                   /* 上报计数，从 0 递增 */
+    f[5]  = 0x00;                       /* payload 长度 10，大端 */
+    f[6]  = 0x0A;
+    f[7]  = (uint8_t)rssi;              /* 1: RSSI，有符号补码 */
+    f[8]  = (uint8_t)(sec >> 24);       /* 2~5: 运行时长（秒），大端 */
+    f[9]  = (uint8_t)(sec >> 16);
+    f[10] = (uint8_t)(sec >> 8);
+    f[11] = (uint8_t)sec;
+    f[12] = (uint8_t)(total >> 8);      /* 6~7: 累计上报次数 */
+    f[13] = (uint8_t)total;
+    f[14] = (uint8_t)(ok >> 8);         /* 8~9: 累计成功次数 */
+    f[15] = (uint8_t)ok;
+    f[16] = 0x00;                       /* 10: 预留 */
+
+    for (i = 0; i < 17; i++) {
+        x ^= f[i];
+    }
+    f[17] = x;                          /* XOR：字节1 至 字节(7+N) */
+    f[18] = 0x0F;                       /* 帧尾 */
+
+    if (mq_publish_bin(f, sizeof(f)) == 0) {
+        liot_trace("[M6] hb #%d rssi=%d up=%u ok=%u sec=%u\r\n",
+                   s_hb_seq, rssi, total, ok, sec);
+        s_hb_seq++;
+    }
+}
+
+void msg_hb_poll(void)
+{
+    unsigned long now = (unsigned long)liot_rtos_get_running_time();
+
+    if (!mq_is_connected()) {
+        s_hb_started = 0;               /* 断线后重连，第一帧立即补发 */
+        return;
+    }
+
+    if (s_hb_started && (now - s_hb_last) < MSG_HB_MS) {
+        return;
+    }
+
+    if (mq_tx_busy()) {
+        return;                         /* 等 dev.reg/回执先发出去，下一拍再来 */
+    }
+
+    s_hb_started = 1;
+    s_hb_last = now;
+    msg_hb_send();
 }
 
 /* ------------------------------------------------------------------ */
@@ -432,6 +514,9 @@ static void msg_handle_json(const char *json)
         (void)json_get_int(json, "code", &code);
         (void)json_get_str(json, "msg", msg, sizeof(msg));
         liot_trace("[M6] sys.resp code=%d msg=%s\r\n", code, msg);
+        if (code == 0) {
+            mq_note_up_ok();            /* 心跳里的“成功次数” */
+        }
         return;
     }
 
@@ -533,6 +618,16 @@ int msg_init(const char *imei)
 
     strncpy(s_imei, imei, sizeof(s_imei) - 1);
     s_imei[sizeof(s_imei) - 1] = '\0';
+
+    /* IMEI 最后两位数字，心跳帧字节2/字节3 要用 */
+    {
+        int n = (int)strlen(s_imei);
+
+        if (n >= 2) {
+            s_imei_d2 = (unsigned char)(s_imei[n - 2] - '0');
+            s_imei_d3 = (unsigned char)(s_imei[n - 1] - '0');
+        }
+    }
 
     if (liot_rtos_task_create(&s_task, MSG_STACK, LIOT_APP_TASK_PRIORITY,
                               "msg_task", msg_task, NULL) != LIOT_OSI_SUCCESS) {

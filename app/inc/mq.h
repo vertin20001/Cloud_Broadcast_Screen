@@ -29,4 +29,15 @@ int mq_publish_json(const char *json);
 /* 向回执主题 screen/{imei}/ack 发一条 JSON，成功返回 0 */
 int mq_publish_ack_json(const char *json);
 
+/* 向二进制主题 device/{imei}/upb 发一帧（0xAA 心跳），成功返回 0 */
+int mq_publish_bin(const void *data, int len);
+
+/* 累计上行条数 / 其中收到 sys.resp 的成功条数（心跳 payload 里上报） */
+unsigned int mq_up_total(void);
+unsigned int mq_up_ok(void);
+void mq_note_up_ok(void);
+
+/* 1 = 发送槽还有报文待发 */
+int mq_tx_busy(void);
+
 #endif /* __MQ_H__ */

@@ -23,4 +23,7 @@ unsigned int msg_count(void);
 /* 最近一条消息的等级（1~3），供三栏界面显示 */
 int msg_level(void);
 
+/* 心跳轮询：主循环每 5 秒调一次，内部按 30 秒节拍发 0xAA 帧 */
+void msg_hb_poll(void);
+
 #endif /* __MSG_H__ */

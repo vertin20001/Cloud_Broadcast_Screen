@@ -179,6 +179,9 @@ void user_main(void)
             ui_draw_idle();
         }
 
+        /* 心跳：内部 30 秒一帧，发到 device/{imei}/upb */
+        msg_hb_poll();
+
         liot_rtos_task_sleep_s(5);
     }
 }

@@ -34,15 +34,22 @@ static char s_up_topic[64];
 static char s_down_topic[72];
 static char s_screen_topic[72];
 static char s_ack_topic[72];
+static char s_upb_topic[72];
 
 static volatile int          s_connected;
 static volatile unsigned int s_rx_count;
 static char                  s_last_msg[400];
 
+/* 统计：累计上行条数与其中收到 sys.resp 的成功条数，心跳里上报给服务器对账 */
+static unsigned int          s_up_total;
+static unsigned int          s_up_ok;
+
 /* 待发上行（单槽，新的覆盖旧的）。指定 topic，用于 dev.reg/JSON 上报与 screen.ack 分流 */
 static char                  s_tx_msg[MQ_TX_MAX];
 static char                  s_tx_topic[72];
 static volatile int          s_tx_pending;
+static volatile int          s_tx_len;
+static volatile int          s_tx_is_bin;
 
 static uint8_t s_buf[MQ_BUF_LEN];
 
@@ -268,13 +275,12 @@ static int mq_send_subscribe(int fd, const char *topic, uint16_t pkt_id)
     return 0;
 }
 
-static int mq_send_publish(int fd, const char *topic, const char *payload,
+static int mq_send_publish(int fd, const char *topic, const char *payload, int n,
                            uint16_t pkt_id)
 {
     int pos = 0;
     int rl;
     int rl_len;
-    int n;
     uint8_t lenbuf[4];
 
     s_buf[pos++] = 0x32;                    /* PUBLISH, QoS1 */
@@ -283,7 +289,6 @@ static int mq_send_publish(int fd, const char *topic, const char *payload,
     pos += mq_put_str(s_buf + pos, topic);
     s_buf[pos++] = (uint8_t)(pkt_id >> 8);
     s_buf[pos++] = (uint8_t)(pkt_id & 0xFF);
-    n = (int)strlen(payload);
     memcpy(s_buf + pos, payload, n);
     pos += n;
 
@@ -412,8 +417,13 @@ maybe_ping:
         /* 有排队的上行就发出去（放在公共路径，收包超时也要能发） */
         if (s_tx_pending) {
             s_tx_pending = 0;
-            if (mq_send_publish(fd, s_tx_topic, s_tx_msg, pkt_id++) == 0) {
-                liot_trace("[M5] up %s body=%s\r\n", s_tx_topic, s_tx_msg);
+            if (mq_send_publish(fd, s_tx_topic, s_tx_msg, s_tx_len, pkt_id++) == 0) {
+                s_up_total++;
+                if (s_tx_is_bin) {
+                    liot_trace("[M5] up %s len=%d\r\n", s_tx_topic, s_tx_len);
+                } else {
+                    liot_trace("[M5] up %s body=%s\r\n", s_tx_topic, s_tx_msg);
+                }
             }
         }
 
@@ -488,6 +498,7 @@ int mq_init(const char *imei)
     snprintf(s_down_topic, sizeof(s_down_topic), "device/%s/down", imei);
     snprintf(s_screen_topic, sizeof(s_screen_topic), "screen/%s/msg", imei);
     snprintf(s_ack_topic, sizeof(s_ack_topic), "screen/%s/ack", imei);
+    snprintf(s_upb_topic, sizeof(s_upb_topic), "device/%s/upb", imei);
     strncpy(s_tx_topic, s_up_topic, sizeof(s_tx_topic) - 1);
 
     if (liot_rtos_task_create(&s_task, MQ_TASK_STACK, LIOT_APP_TASK_PRIORITY,
@@ -527,6 +538,8 @@ int mq_publish_json(const char *json)
     s_tx_topic[sizeof(s_tx_topic) - 1] = '\0';
     strncpy(s_tx_msg, json, sizeof(s_tx_msg) - 1);
     s_tx_msg[sizeof(s_tx_msg) - 1] = '\0';
+    s_tx_len = (int)strlen(s_tx_msg);
+    s_tx_is_bin = 0;
     s_tx_pending = 1;
     return 0;
 }
@@ -542,6 +555,46 @@ int mq_publish_ack_json(const char *json)
     s_tx_topic[sizeof(s_tx_topic) - 1] = '\0';
     strncpy(s_tx_msg, json, sizeof(s_tx_msg) - 1);
     s_tx_msg[sizeof(s_tx_msg) - 1] = '\0';
+    s_tx_len = (int)strlen(s_tx_msg);
+    s_tx_is_bin = 0;
     s_tx_pending = 1;
     return 0;
+}
+
+/* 二进制上行（协议 B.1 的 0xAA 帧）走 device/{imei}/upb */
+int mq_publish_bin(const void *data, int len)
+{
+    if (data == NULL || len <= 0 || len > (int)sizeof(s_tx_msg)) {
+        return -1;
+    }
+
+    strncpy(s_tx_topic, s_upb_topic, sizeof(s_tx_topic) - 1);
+    s_tx_topic[sizeof(s_tx_topic) - 1] = '\0';
+    memcpy(s_tx_msg, data, len);
+    s_tx_len = len;
+    s_tx_is_bin = 1;
+    s_tx_pending = 1;
+    return 0;
+}
+
+unsigned int mq_up_total(void)
+{
+    return s_up_total;
+}
+
+/* 发送槽里还有报文没发出去（避免心跳把 dev.reg / 回执顶掉） */
+int mq_tx_busy(void)
+{
+    return s_tx_pending;
+}
+
+unsigned int mq_up_ok(void)
+{
+    return s_up_ok;
+}
+
+/* 收到 sys.resp code=0 时由消息模块调用 */
+void mq_note_up_ok(void)
+{
+    s_up_ok++;
 }
