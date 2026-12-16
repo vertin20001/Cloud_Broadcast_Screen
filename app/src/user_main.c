@@ -13,6 +13,7 @@
 
 #include "led.h"
 #include "mq.h"
+#include "msg.h"
 #include "net.h"
 #include "oled.h"
 #include "voice.h"
@@ -49,14 +50,16 @@ static void print_device_info(void)
 }
 
 /* 三栏主界面：顶部标题栏 / 等级·联网·消息三栏 / 底部信息栏 */
-static void draw_ui_idle(void)
+void ui_draw_idle(void)
 {
     char tail[24] = {0};
+    char level_txt[8] = {0};
 
     if (!oled_is_ready()) {
         return;
     }
 
+    snprintf(level_txt, sizeof(level_txt), "L%d", msg_level());
     oled_clear();
 
     oled_rect(0, 0, OLED_WIDTH - 1, 19);
@@ -69,9 +72,10 @@ static void draw_ui_idle(void)
     oled_text_cn(48, 22, "联网", 1);
     oled_text_cn(91, 22, "消息", 1);
 
-    oled_text(15, 39, "L1", 1);
+    oled_text(15, 39, level_txt, 1);
     oled_text(58, 39, net_is_ready() ? "OK" : "NA", 1);
-    oled_text(104, 39, "0", 1);
+    snprintf(tail, sizeof(tail), "%u", msg_count());
+    oled_text(104, 39, tail, 1);
 
     oled_hline(0, OLED_WIDTH - 1, 50);
 
@@ -100,7 +104,7 @@ void user_main(void)
     oled_ret = oled_init();
     if (oled_ret == 0) {
         liot_trace("[M1] oled ready\r\n");
-        draw_ui_idle();
+        ui_draw_idle();
         liot_trace("[M1] ui drawn\r\n");
     } else {
         liot_trace("[M1] oled init failed, ret=%d\r\n", oled_ret);
@@ -147,10 +151,17 @@ void user_main(void)
         liot_trace("[M5] mqtt task create failed\r\n");
     }
 
+    /* 消息处理任务：解析下行 screen.msg、上屏、回执 */
+    if (msg_init(g_imei) == 0) {
+        liot_trace("[M6] msg task started\r\n");
+    } else {
+        liot_trace("[M6] msg task create failed\r\n");
+    }
+
     /* 启动横幅可能早于日志通道建立而丢失，因此把版本号放进每条周期日志 */
     while (1) {
         tick++;
-        liot_trace("[M5] alive #%u ver=%s imei=%s oled=%s led=%s voice=%s net=%s ip=%s mqtt=%s rx=%u heap=%d\r\n",
+        liot_trace("[M6] alive #%u ver=%s imei=%s oled=%s led=%s voice=%s net=%s ip=%s mqtt=%s rx=%u msg=%u heap=%d\r\n",
                    tick, APP_VERSION, g_imei,
                    oled_is_ready() ? "ok" : "fail",
                    (led_ret == 0) ? "ok" : "fail",
@@ -159,12 +170,13 @@ void user_main(void)
                    net_ip_str(),
                    mq_status_str(),
                    mq_rx_count(),
+                   msg_count(),
                    liot_xPortGetFreeHeapSize());
 
         /* 联网状态变化时刷新三栏界面 */
         if (net_is_ready() != net_drawn) {
             net_drawn = net_is_ready();
-            draw_ui_idle();
+            ui_draw_idle();
         }
 
         liot_rtos_task_sleep_s(5);

@@ -17,6 +17,7 @@
 
 #include "app_secrets.h"
 #include "mq.h"
+#include "msg.h"
 #include "net.h"
 
 #define MQ_TASK_STACK       10240
@@ -35,7 +36,7 @@ static char s_screen_topic[72];
 
 static volatile int          s_connected;
 static volatile unsigned int s_rx_count;
-static char                  s_last_msg[128];
+static char                  s_last_msg[400];
 
 /* 待发上行（单槽，新的覆盖旧的） */
 static char                  s_tx_msg[MQ_TX_MAX];
@@ -231,6 +232,7 @@ static int mq_send_subscribe(int fd, const char *topic, uint16_t pkt_id)
     int rl;
     int rl_len;
     int n;
+    uint8_t lenbuf[4];
 
     s_buf[pos++] = 0x82;                    /* SUBSCRIBE */
     pos++;                                  /* 预留长度字节（按 1 字节算） */
@@ -241,11 +243,12 @@ static int mq_send_subscribe(int fd, const char *topic, uint16_t pkt_id)
     s_buf[pos++] = 0x01;                    /* QoS 1 */
 
     rl = pos - 2;
-    rl_len = mq_put_len(s_buf + 1, rl);
-    if (rl_len != 1) {
+    rl_len = mq_put_len(lenbuf, rl);
+    if (rl_len > 1) {
         memmove(s_buf + 1 + rl_len, s_buf + 2, rl);
         pos += (rl_len - 1);
     }
+    memcpy(s_buf + 1, lenbuf, rl_len);
 
     if (tcp_send_all(fd, s_buf, pos) != 0) {
         liot_trace("[M5] send sub failed\r\n");
@@ -270,6 +273,7 @@ static int mq_send_publish(int fd, const char *topic, const char *payload,
     int rl;
     int rl_len;
     int n;
+    uint8_t lenbuf[4];
 
     s_buf[pos++] = 0x32;                    /* PUBLISH, QoS1 */
     pos++;                                  /* 预留长度，最多 2 字节，下面修正 */
@@ -282,11 +286,13 @@ static int mq_send_publish(int fd, const char *topic, const char *payload,
     pos += n;
 
     rl = pos - 2;
-    rl_len = mq_put_len(s_buf + 1, rl);
-    if (rl_len != 1) {
+    rl_len = mq_put_len(lenbuf, rl);
+    if (rl_len > 1) {
+        /* 长度字段占 2 字节，先把内容整体右移，再写长度，否则会覆盖正文首字节 */
         memmove(s_buf + 1 + rl_len, s_buf + 2, rl);
         pos += (rl_len - 1);
     }
+    memcpy(s_buf + 1, lenbuf, rl_len);
 
     return tcp_send_all(fd, s_buf, pos);
 }
@@ -337,6 +343,9 @@ static int mq_handle_packet(int fd, uint8_t *p, int len)
 
     s_rx_count++;
     liot_trace("[M5] down %s len=%d body=%s\r\n", s_down_topic, payload_len, s_last_msg);
+
+    /* 交给消息模块：解析 screen.msg / sys.resp，触发上屏与回执 */
+    msg_on_down(s_last_msg);
     return 0;
 }
 
@@ -397,7 +406,8 @@ static void mq_rx_loop(int fd)
         s_buf[0] = hdr;
         (void)mq_handle_packet(fd, s_buf, total);
 
-        /* 有排队的上行就发出去 */
+maybe_ping:
+        /* 有排队的上行就发出去（放在公共路径，收包超时也要能发） */
         if (s_tx_pending) {
             s_tx_pending = 0;
             if (mq_send_publish(fd, s_up_topic, s_tx_msg, pkt_id++) == 0) {
@@ -405,8 +415,6 @@ static void mq_rx_loop(int fd)
             }
         }
 
-maybe_ping:
-        /* 每 30 秒发一次 PINGREQ */
         if ((int)liot_rtos_get_running_time() - last_ping >= MQ_KEEPALIVE_S * 1000) {
             uint8_t ping[2] = { 0xC0, 0x00 };
 
@@ -455,6 +463,10 @@ static void mq_task(void *argv)
         }
 
         s_connected = 1;
+
+        /* 连上就上报 dev.reg，服务器才会认这台设备 */
+        msg_on_connected();
+
         mq_rx_loop(fd);
         s_connected = 0;
         (void)lwip_close(fd);
