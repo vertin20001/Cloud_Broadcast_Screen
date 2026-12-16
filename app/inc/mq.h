@@ -26,4 +26,7 @@ const char *mq_last_msg(void);
 /* 向上行主题发一条 JSON（QoS 1），成功返回 0 */
 int mq_publish_json(const char *json);
 
+/* 向回执主题 screen/{imei}/ack 发一条 JSON，成功返回 0 */
+int mq_publish_ack_json(const char *json);
+
 #endif /* __MQ_H__ */

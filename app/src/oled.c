@@ -346,11 +346,36 @@ void oled_text_cn(uint32_t x, uint32_t y, const char *text, uint8_t scale)
             p++;
         } else {
             const cn_glyph_t *glyph = oled_cn_lookup((const char *)p);
+
             if (glyph != NULL) {
                 oled_draw_cn_glyph(x, y, glyph->data, scale);
+            } else {
+                /* 字库缺字：画个空心方框占位，并在日志里提示一次，方便补字 */
+                static char last_missing[4];
+                uint32_t r;
+                uint32_t c;
+
+                for (r = 0; r < CN_FONT_HEIGHT; r++) {
+                    for (c = 0; c < CN_FONT_WIDTH; c++) {
+                        if (r == 0 || r == CN_FONT_HEIGHT - 1 ||
+                            c == 0 || c == CN_FONT_WIDTH - 1) {
+                            (void)liot_lcd_draw_point(s_lcd,
+                                                      x + c * scale,
+                                                      y + r * scale,
+                                                      WHITE);
+                        }
+                    }
+                }
+                if (last_missing[0] != p[0] || last_missing[1] != p[1] ||
+                    last_missing[2] != p[2]) {
+                    last_missing[0] = (char)p[0];
+                    last_missing[1] = (char)p[1];
+                    last_missing[2] = (char)p[2];
+                    liot_trace("[M1] glyph missing: %c%c%c\r\n", p[0], p[1], p[2]);
+                }
             }
             x += CN_FONT_WIDTH * scale;
-            p += 3;     /* 本项目字库只覆盖常用汉字，UTF-8 均为 3 字节 */
+            p += 3;     /* GB2312 汉字 UTF-8 均为 3 字节 */
         }
     }
 }

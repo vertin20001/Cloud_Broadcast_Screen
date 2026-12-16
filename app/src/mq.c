@@ -33,13 +33,15 @@ static liot_task_t s_task;
 static char s_up_topic[64];
 static char s_down_topic[72];
 static char s_screen_topic[72];
+static char s_ack_topic[72];
 
 static volatile int          s_connected;
 static volatile unsigned int s_rx_count;
 static char                  s_last_msg[400];
 
-/* 待发上行（单槽，新的覆盖旧的） */
+/* 待发上行（单槽，新的覆盖旧的）。指定 topic，用于 dev.reg/JSON 上报与 screen.ack 分流 */
 static char                  s_tx_msg[MQ_TX_MAX];
+static char                  s_tx_topic[72];
 static volatile int          s_tx_pending;
 
 static uint8_t s_buf[MQ_BUF_LEN];
@@ -410,8 +412,8 @@ maybe_ping:
         /* 有排队的上行就发出去（放在公共路径，收包超时也要能发） */
         if (s_tx_pending) {
             s_tx_pending = 0;
-            if (mq_send_publish(fd, s_up_topic, s_tx_msg, pkt_id++) == 0) {
-                liot_trace("[M5] up %s body=%s\r\n", s_up_topic, s_tx_msg);
+            if (mq_send_publish(fd, s_tx_topic, s_tx_msg, pkt_id++) == 0) {
+                liot_trace("[M5] up %s body=%s\r\n", s_tx_topic, s_tx_msg);
             }
         }
 
@@ -485,6 +487,8 @@ int mq_init(const char *imei)
     snprintf(s_up_topic, sizeof(s_up_topic), "device/%s/up", imei);
     snprintf(s_down_topic, sizeof(s_down_topic), "device/%s/down", imei);
     snprintf(s_screen_topic, sizeof(s_screen_topic), "screen/%s/msg", imei);
+    snprintf(s_ack_topic, sizeof(s_ack_topic), "screen/%s/ack", imei);
+    strncpy(s_tx_topic, s_up_topic, sizeof(s_tx_topic) - 1);
 
     if (liot_rtos_task_create(&s_task, MQ_TASK_STACK, LIOT_APP_TASK_PRIORITY,
                               "mq_task", mq_task, NULL) != LIOT_OSI_SUCCESS) {
@@ -519,6 +523,23 @@ int mq_publish_json(const char *json)
         return -1;
     }
 
+    strncpy(s_tx_topic, s_up_topic, sizeof(s_tx_topic) - 1);
+    s_tx_topic[sizeof(s_tx_topic) - 1] = '\0';
+    strncpy(s_tx_msg, json, sizeof(s_tx_msg) - 1);
+    s_tx_msg[sizeof(s_tx_msg) - 1] = '\0';
+    s_tx_pending = 1;
+    return 0;
+}
+
+/* 回执走 screen/{imei}/ack，与普通上报区分 */
+int mq_publish_ack_json(const char *json)
+{
+    if (json == NULL) {
+        return -1;
+    }
+
+    strncpy(s_tx_topic, s_ack_topic, sizeof(s_tx_topic) - 1);
+    s_tx_topic[sizeof(s_tx_topic) - 1] = '\0';
     strncpy(s_tx_msg, json, sizeof(s_tx_msg) - 1);
     s_tx_msg[sizeof(s_tx_msg) - 1] = '\0';
     s_tx_pending = 1;

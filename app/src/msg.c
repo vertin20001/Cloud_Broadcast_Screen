@@ -7,9 +7,9 @@
  */
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
-#include "cJSON.h"
 #include "liot_log.h"
 #include "liot_os.h"
 #include "liot_rtc.h"
@@ -18,6 +18,7 @@
 #include "led.h"
 #include "mq.h"
 #include "msg.h"
+#include "net.h"
 #include "oled.h"
 #include "voice.h"
 
@@ -45,6 +46,9 @@ static unsigned int s_count;            /* 已显示条数 */
 
 static char s_ids[MSG_DEDUP_MAX][24];
 static int  s_id_pos;
+
+static char s_last_id[24];              /* 最近一次真正显示的消息，用于重复回执判定 */
+static int  s_last_tts;
 
 static volatile int s_raw_ready;        /* 有新报文待解析 */
 static volatile int s_connect_event;    /* 刚连上 broker，需要发 dev.reg */
@@ -175,16 +179,17 @@ static void msg_send_ack(const char *msg_id, int spoken)
 {
     char buf[224];
 
+    /* status 语义见协议表 2：done=已显示且播报完成，displayed=仅显示 */
     snprintf(buf, sizeof(buf),
              "{\"imei\":\"%s\",\"ts\":%lld,\"type\":\"screen.ack\",\"seq\":%u,"
-             "\"data\":{\"msgId\":\"%s\",\"status\":\"done\",\"shown\":true,"
-             "\"spoken\":%s}}",
-             s_imei, msg_now_ms(), s_seq++, msg_id, spoken ? "true" : "false");
+             "\"data\":{\"msgId\":\"%s\",\"status\":\"%s\",\"shown\":true}}",
+             s_imei, msg_now_ms(), s_seq++, msg_id, spoken ? "done" : "displayed");
 
-    if (mq_publish_json(buf) == 0) {
-        liot_trace("[M6] stage=ack queued msgId=%s spoken=%d\r\n", msg_id, spoken);
+    if (mq_publish_ack_json(buf) == 0) {
+        liot_trace("[M6] ack queued: msgId=%s status=%s\r\n",
+                   msg_id, spoken ? "done" : "displayed");
     } else {
-        liot_trace("[M6] stage=ack failed\r\n");
+        liot_trace("[M6] ack queue failed\r\n");
     }
 }
 
@@ -208,12 +213,39 @@ static int msg_is_dup(const char *msg_id)
     return 0;
 }
 
+/* 重复的消息是否就是最近显示过的那条（决定回执 status 用 done 还是 displayed） */
+static int msg_last_was_spoken(const char *msg_id)
+{
+    return (s_last_id[0] != '\0' && strcmp(s_last_id, msg_id) == 0) ? s_last_tts : 0;
+}
+
 /* ------------------------------------------------------------------ */
 /* 屏幕显示                                                            */
 /* ------------------------------------------------------------------ */
 
+/* 状态栏：时间 + 连接状态（播报时替换为 TTS）+ 页码 */
+static void msg_draw_status(int page, int pages, int speaking)
+{
+    char line[24];
+    char hm[8];
+    long long ms = msg_now_ms();
+
+    if (ms > 0) {
+        long long sec = ms / 1000 + 8 * 3600;       /* 本地时间按东八区显示 */
+        snprintf(hm, sizeof(hm), "%02d:%02d",
+                 (int)((sec / 3600) % 24), (int)((sec / 60) % 60));
+    } else {
+        snprintf(hm, sizeof(hm), "--:--");
+    }
+
+    snprintf(line, sizeof(line), "%s %s %d/%d", hm,
+             speaking ? "TTS" : (net_is_ready() ? "4G" : "--"),
+             page + 1, pages);
+    oled_text_center(55, line, 1);
+}
+
 static void msg_draw_page(const char *title, const char *content,
-                          int level, int page, int pages)
+                          int level, int page, int pages, int speaking)
 {
     char line[32];
     int i;
@@ -234,8 +266,8 @@ static void msg_draw_page(const char *title, const char *content,
         oled_text_cn(8, 22 + i * 16, line, 1);
     }
 
-    snprintf(line, sizeof(line), "L%d %d/%d", level, page + 1, pages);
-    oled_text_center(52, line, 1);
+    (void)level;
+    msg_draw_status(page, pages, speaking);
 
     oled_flush();
 }
@@ -245,7 +277,7 @@ static void msg_show(void)
     char msg_id[24];
     char title[96];
     char content[320];
-    char speak[48];
+    char speak[176];
     int  level;
     int  tts;
     int  chars;
@@ -272,8 +304,13 @@ static void msg_show(void)
     led_set_level(level);
 
     if (tts) {
-        /* 只播标题，长文本交给 TTS 有风险，先保证稳定 */
-        utf8_copy(speak, sizeof(speak), title, 12);
+        char head[64];
+        char part[64];
+
+        /* 播报“标题 + 正文开头”，正文太长只念前 24 字，避免播报时光长时间占着通道 */
+        utf8_copy(head, sizeof(head), title, 14);
+        utf8_copy(part, sizeof(part), content, 24);
+        snprintf(speak, sizeof(speak), "%s。%s", head, part);
         liot_trace("[M6] stage=speak text=%s\r\n", speak);
         voice_speak(speak);
         spoken = 1;
@@ -281,10 +318,9 @@ static void msg_show(void)
 
     for (page = 0; page < pages; page++) {
         liot_trace("[M6] stage=page %d\r\n", page + 1);
-        msg_draw_page(title, content, level, page, pages);
-        if (page + 1 < pages) {
-            liot_rtos_task_sleep_ms(MSG_PAGE_MS);
-        }
+        msg_draw_page(title, content, level, page, pages, tts && page == 0);
+        /* 每页都停留，包括只有一页的短消息，否则一闪就回三栏界面了 */
+        liot_rtos_task_sleep_ms(MSG_PAGE_MS);
         if (s_raw_ready) {
             break;                      /* 有新消息插队，立刻接管 */
         }
@@ -294,6 +330,9 @@ static void msg_show(void)
     ui_draw_idle();
     s_current_level = level;
     s_count++;
+    strncpy(s_last_id, msg_id, sizeof(s_last_id) - 1);
+    s_last_id[sizeof(s_last_id) - 1] = '\0';
+    s_last_tts = spoken;
     msg_send_ack(msg_id, spoken);
 }
 
@@ -301,82 +340,138 @@ static void msg_show(void)
 /* 下行解析（在消息任务里执行）                                        */
 /* ------------------------------------------------------------------ */
 
+/* 轻量 JSON 取值：报文结构固定（信封 + data 一层），直接用字符串定位，
+ * 比引入 cJSON 省下约 6KB Flash，这些空间留给中文字库。 */
+
+static const char *json_value(const char *json, const char *key)
+{
+    char pat[24];
+    const char *p;
+
+    snprintf(pat, sizeof(pat), "\"%s\"", key);
+    p = strstr(json, pat);
+    if (p == NULL) {
+        return NULL;
+    }
+    p += strlen(pat);
+    while (*p == ' ' || *p == '\t') {
+        p++;
+    }
+    if (*p != ':') {
+        return NULL;
+    }
+    p++;
+    while (*p == ' ' || *p == '\t') {
+        p++;
+    }
+    return p;
+}
+
+static int json_get_str(const char *json, const char *key, char *out, int out_size)
+{
+    const char *p = json_value(json, key);
+    int n = 0;
+
+    if (p == NULL || *p != '"') {
+        return -1;
+    }
+    p++;
+    while (*p != '\0' && *p != '"' && n < out_size - 1) {
+        if (*p == '\\' && p[1] != '\0') {
+            p++;
+        }
+        out[n++] = *p++;
+    }
+    out[n] = '\0';
+    return 0;
+}
+
+static int json_get_int(const char *json, const char *key, int *out)
+{
+    const char *p = json_value(json, key);
+
+    if (p == NULL) {
+        return -1;
+    }
+    if (*p == '"') {
+        p++;
+    }
+    *out = atoi(p);
+    return 0;
+}
+
+static int json_get_ll(const char *json, const char *key, long long *out)
+{
+    const char *p = json_value(json, key);
+
+    if (p == NULL) {
+        return -1;
+    }
+    *out = strtoll(p, NULL, 10);
+    return 0;
+}
+
 static void msg_handle_json(const char *json)
 {
-    cJSON *root;
-    cJSON *item;
-    cJSON *data;
-    const char *type;
+    char type[24] = {0};
+    long long ts = 0;
 
-    root = cJSON_Parse(json);
-    if (root == NULL) {
-        liot_trace("[M6] json parse failed\r\n");
+    if (json_get_str(json, "type", type, sizeof(type)) != 0) {
+        liot_trace("[M6] json without type\r\n");
         return;
     }
 
-    item = cJSON_GetObjectItem(root, "type");
-    type = cJSON_IsString(item) ? item->valuestring : "";
-
-    item = cJSON_GetObjectItem(root, "ts");
-    if (cJSON_IsNumber(item) && item->valuedouble > 1.0e12) {
-        msg_sync_ts((long long)item->valuedouble);
+    if (json_get_ll(json, "ts", &ts) == 0 && ts > 1000000000000LL) {
+        msg_sync_ts(ts);
     }
 
     if (strcmp(type, "sys.resp") == 0) {
-        cJSON *code = cJSON_GetObjectItem(root, "code");
-        cJSON *msg  = cJSON_GetObjectItem(root, "msg");
+        int code = -1;
+        char msg[32] = {0};
 
-        liot_trace("[M6] sys.resp code=%d msg=%s\r\n",
-                   cJSON_IsNumber(code) ? code->valueint : -1,
-                   cJSON_IsString(msg) ? msg->valuestring : "");
-        cJSON_Delete(root);
+        (void)json_get_int(json, "code", &code);
+        (void)json_get_str(json, "msg", msg, sizeof(msg));
+        liot_trace("[M6] sys.resp code=%d msg=%s\r\n", code, msg);
         return;
     }
 
     if (strcmp(type, "screen.msg") != 0) {
         liot_trace("[M6] ignore type=%s\r\n", type);
-        cJSON_Delete(root);
         return;
     }
 
-    data = cJSON_GetObjectItem(root, "data");
-    if (!cJSON_IsObject(data)) {
-        liot_trace("[M6] screen.msg without data\r\n");
-        cJSON_Delete(root);
-        return;
-    }
-
-    item = cJSON_GetObjectItem(data, "msgId");
-    if (!cJSON_IsString(item) || item->valuestring[0] == '\0') {
+    if (json_get_str(json, "msgId", s_msg_id, sizeof(s_msg_id)) != 0 ||
+        s_msg_id[0] == '\0') {
         liot_trace("[M6] screen.msg without msgId\r\n");
-        cJSON_Delete(root);
         return;
     }
-    strncpy(s_msg_id, item->valuestring, sizeof(s_msg_id) - 1);
-    s_msg_id[sizeof(s_msg_id) - 1] = '\0';
 
     if (msg_is_dup(s_msg_id)) {
-        liot_trace("[M6] duplicate msgId=%s, ignored\r\n", s_msg_id);
-        cJSON_Delete(root);
+        /* 重复下发：不重复刷屏/播报，但仍回一次回执，让服务器停止重发 */
+        liot_trace("[M6] duplicate msgId=%s, ack only\r\n", s_msg_id);
+        msg_send_ack(s_msg_id, msg_last_was_spoken(s_msg_id));
         return;
     }
 
-    item = cJSON_GetObjectItem(data, "title");
-    utf8_copy(s_title, sizeof(s_title), cJSON_IsString(item) ? item->valuestring : "", 40);
+    if (json_get_str(json, "title", s_title, sizeof(s_title)) != 0) {
+        s_title[0] = '\0';
+    }
+    if (json_get_str(json, "content", s_content, sizeof(s_content)) != 0) {
+        s_content[0] = '\0';
+    }
 
-    item = cJSON_GetObjectItem(data, "content");
-    utf8_copy(s_content, sizeof(s_content), cJSON_IsString(item) ? item->valuestring : "", 100);
-
-    item = cJSON_GetObjectItem(data, "level");
-    s_level = cJSON_IsNumber(item) ? item->valueint : 1;
+    s_level = 1;
+    (void)json_get_int(json, "level", &s_level);
     if (s_level < 1 || s_level > 3) {
         s_level = 1;
     }
 
-    item = cJSON_GetObjectItem(data, "tts");
-    s_tts = (cJSON_IsNumber(item) && item->valueint != 0) ? 1 : 0;
+    {
+        int tts = 0;
 
-    cJSON_Delete(root);
+        (void)json_get_int(json, "tts", &tts);
+        s_tts = (tts != 0) ? 1 : 0;
+    }
 
     liot_trace("[M6] stage=parse ok msgId=%s level=%d tts=%d title=%s\r\n",
                s_msg_id, s_level, s_tts, s_title);
@@ -409,11 +504,8 @@ void msg_on_down(const char *json)
 static void msg_task(void *argv)
 {
     char local[MSG_RAW_MAX];
-    int  hb = 0;
 
     (void)argv;
-
-    liot_trace("[M6] msg task running\r\n");
 
     while (1) {
         if (s_connect_event) {
@@ -423,10 +515,6 @@ static void msg_task(void *argv)
 
         if (!s_raw_ready) {
             liot_rtos_task_sleep_ms(200);
-            if (++hb >= 5) {
-                hb = 0;
-                liot_trace("[M6] hb heap=%d\r\n", liot_xPortGetFreeHeapSize());
-            }
             continue;
         }
 
